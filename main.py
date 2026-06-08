@@ -2,6 +2,7 @@ import asyncio
 import aiohttp
 import sys
 from datetime import datetime, timedelta
+import json
 
 MAX_DAYS = 10
 
@@ -29,29 +30,50 @@ def parse_args() -> int:
 
 def take_days(days: int) -> list[str]:
 
-    return [(datetime.now() - timedelta(days= i + 1)).strftime('%d.%m.%Y') for i in range(days)]
+    return [(datetime.now() - timedelta(days=i)).strftime('%d.%m.%Y') for i in range(days)]
 
 async def fetch_rate(session: aiohttp.ClientSession, date: str) -> dict | None:
     URL = f'https://api.privatbank.ua/p24api/exchange_rates?json&date={date}'
 
     try:
-        async with session.get(URL) as response:          
-            if response.status == 200:
-                data = await response.json()
-                currency = {}
-
-                for el in data['exchangeRate']:
-                    if el['currency'] in ('USD', 'EUR'):
-                        currency[el['currency']] = {
-                            'sale': el.get('saleRate'),
-                            'purchase': el.get('purchaseRate')
-                        }
+        async with session.get(URL, timeout=aiohttp.ClientTimeout(total=10)) as response:          
+            if response.status != 200:
+                print(f'ERROR: Unexpected status {response.status} for {date}')
                 
-                return {date: currency}
+                return None
             
-    except aiohttp.ClientConnectorError as error:
-        print(f'Connection error: {URL}', str(error))
-        return None
+            try:
+                data = await response.json()
+            
+            except aiohttp.ContentTypeError:
+                print(f'ERROR: Invalid content type for {date}')
+
+                return None
+                            
+            currency = {}
+
+            for el in data['exchangeRate']:
+                if el['currency'] in ('USD', 'EUR'):
+                    currency[el['currency']] = {
+                    'sale': el.get('saleRate'),
+                    'purchase': el.get('purchaseRate')
+                    }
+            
+            if not currency:
+                print(f'ERROR: No USD/EUR rates found for {date}')
+                
+            return {date: currency}
+            
+    except aiohttp.ClientConnectorError as e:
+        print(f'ERROR: Connection failed for {date}: {e}')
+    except asyncio.TimeoutError:
+        print(f'ERROR: Request timed out for {date}')
+    except aiohttp.ClientError as e:
+        print(f'ERROR: HTTP client error for {date}: {e}')
+    except Exception as e:
+        print(f'ERROR: Unexpected error for {date}: {e}')
+    
+    return None
 
 async def fetch_rates(dates: list[str]) -> list[dict]:
     async with aiohttp.ClientSession() as session:
@@ -68,8 +90,7 @@ async def main():
 
     result = await fetch_rates(dates)
 
-    for item in result:
-        print(item)
+    print(json.dumps(result, indent=2, ensure_ascii=False))
 
 
 if __name__ == '__main__':
